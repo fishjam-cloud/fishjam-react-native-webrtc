@@ -43,10 +43,12 @@ class PeerConnectionObserver implements PeerConnection.Observer {
     final Map<String, MediaStreamTrack> remoteTracks;
     private final VideoTrackAdapter videoTrackAdapters;
     private final WebRTCModule webRTCModule;
+    final boolean receiveOnly;
 
-    PeerConnectionObserver(WebRTCModule webRTCModule, int id) {
+    PeerConnectionObserver(WebRTCModule webRTCModule, int id, boolean receiveOnly) {
         this.webRTCModule = webRTCModule;
         this.id = id;
+        this.receiveOnly = receiveOnly;
         this.dataChannels = new HashMap<>();
         this.remoteStreamIds = new HashMap<>();
         this.remoteStreams = new HashMap<>();
