@@ -83,8 +83,9 @@ type RTCConfiguration = {
     rtcpMuxPolicy?: 'negotiate' | 'require';
     /**
      * Non-standard. Marks a connection that only receives media, like a livestream viewer.
-     * On Android its audio plays as media (media volume, no call audio mode) instead of as a call,
-     * and adding local tracks to it fails. Ignored on iOS.
+     * Its audio plays as media (media volume, no call audio mode) instead of as a call. On iOS only
+     * while every open connection is receiveOnly, since the audio session is shared. On Android,
+     * adding local tracks to it fails.
      */
     receiveOnly?: boolean;
 };
