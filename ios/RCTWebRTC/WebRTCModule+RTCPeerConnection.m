@@ -411,14 +411,13 @@ RCT_EXPORT_METHOD(peerConnectionDispose : (nonnull NSNumber *)objectID) {
     }
     [RTCAudioSessionConfiguration setWebRTCConfiguration:configuration];
 
-    // WebRTC applies its configuration when audio starts; apply it now if audio is already running.
+    // WebRTC applies its configuration only when audio first starts, not after an interruption (e.g. an
+    // incoming CallKit call), so apply it now. This sets category and mode without activating the session.
     RTCAudioSession *session = [RTCAudioSession sharedInstance];
     [session lockForConfiguration];
-    if (session.isActive) {
-        NSError *error = nil;
-        if (![session setConfiguration:configuration error:&error]) {
-            RCTLogWarn(@"Failed to update the audio session for receiveOnly peer connections: %@", error);
-        }
+    NSError *error = nil;
+    if (![session setConfiguration:configuration error:&error]) {
+        RCTLogWarn(@"Failed to update the audio session for receiveOnly peer connections: %@", error);
     }
     [session unlockForConfiguration];
 }
