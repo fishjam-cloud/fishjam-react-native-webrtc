@@ -81,13 +81,6 @@ type RTCConfiguration = {
     iceServers?: RTCIceServer[];
     iceTransportPolicy?: 'all' | 'relay';
     rtcpMuxPolicy?: 'negotiate' | 'require';
-    /**
-     * Non-standard. Marks a connection that only receives media, like a livestream viewer.
-     * Its audio plays as media (media volume, no call audio mode) instead of as a call. On iOS only
-     * while every open connection is receiveOnly, since the audio session is shared. On Android,
-     * adding local tracks to it fails.
-     */
-    receiveOnly?: boolean;
 };
 
 type RTCPeerConnectionEventMap = {
