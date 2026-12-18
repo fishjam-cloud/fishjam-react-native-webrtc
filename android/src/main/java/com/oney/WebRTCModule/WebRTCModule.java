@@ -1,5 +1,6 @@
 package com.oney.WebRTCModule;
 
+import android.media.AudioAttributes;
 import android.os.Build;
 import android.util.Log;
 import android.util.Pair;
@@ -52,6 +53,10 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
     VideoEncoderFactory mVideoEncoderFactory;
     VideoDecoderFactory mVideoDecoderFactory;
     AudioDeviceModule mAudioDeviceModule;
+    // Factory for receiveOnly peer connections (e.g. livestream viewers). Its audio device module
+    // plays received audio as media instead of as a call. Created on first use, on the executor.
+    private PeerConnectionFactory mReceiveOnlyFactory;
+    private final boolean mHasCustomAudioDeviceModule;
 
     // Need to expose the peer connection codec factories here to get capabilities
     private final SparseArray<PeerConnectionObserver> mPeerConnectionObservers;
@@ -91,6 +96,7 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
         WebRTCModuleOptions options = WebRTCModuleOptions.getInstance();
 
         AudioDeviceModule adm = options.audioDeviceModule;
+        mHasCustomAudioDeviceModule = adm != null;
         VideoEncoderFactory encoderFactory = options.videoEncoderFactory;
         VideoDecoderFactory decoderFactory = options.videoDecoderFactory;
         Loggable injectableLogger = options.injectableLogger;
@@ -466,12 +472,16 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
     @ReactMethod(isBlockingSynchronousMethod = true)
     public boolean peerConnectionInit(ReadableMap configuration, int id) {
         PeerConnection.RTCConfiguration rtcConfiguration = parseRTCConfiguration(configuration);
+        boolean receiveOnly = configuration != null && configuration.hasKey("receiveOnly")
+                && configuration.getType("receiveOnly") == ReadableType.Boolean
+                && configuration.getBoolean("receiveOnly");
 
         try {
             return (boolean) ThreadUtils
                     .submitToExecutor(() -> {
-                        PeerConnectionObserver observer = new PeerConnectionObserver(this, id);
-                        PeerConnection peerConnection = mFactory.createPeerConnection(rtcConfiguration, observer);
+                        PeerConnectionObserver observer = new PeerConnectionObserver(this, id, receiveOnly);
+                        PeerConnectionFactory factory = receiveOnly ? getReceiveOnlyFactory() : mFactory;
+                        PeerConnection peerConnection = factory.createPeerConnection(rtcConfiguration, observer);
                         if (peerConnection == null) {
                             return false;
                         }
@@ -484,6 +494,40 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
             e.printStackTrace();
             throw new RuntimeException(e);
         }
+    }
+
+    // Must be called in the executor.
+    private PeerConnectionFactory getReceiveOnlyFactory() {
+        // An app that injects its own audio device module owns audio, so keep using it.
+        if (mHasCustomAudioDeviceModule) {
+            return mFactory;
+        }
+        if (mReceiveOnlyFactory == null) {
+            // No AudioTrackStateCallback: playout here must not enter MODE_IN_COMMUNICATION.
+            AudioDeviceModule adm =
+                    JavaAudioDeviceModule.builder(getReactApplicationContext())
+                            .setEnableVolumeLogger(false)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                                        .build())
+                            .createAudioDeviceModule();
+            mReceiveOnlyFactory = PeerConnectionFactory.builder()
+                                          .setAudioDeviceModule(adm)
+                                          .setVideoEncoderFactory(mVideoEncoderFactory)
+                                          .setVideoDecoderFactory(mVideoDecoderFactory)
+                                          .createPeerConnectionFactory();
+            adm.release();
+        }
+        return mReceiveOnlyFactory;
+    }
+
+    // Local tracks belong to mFactory, so they must not be sent on a receiveOnly peer connection.
+    private MediaStreamTrack getLocalTrackToSend(PeerConnectionObserver pco, String trackId) {
+        if (pco.receiveOnly && trackId != null) {
+            throw new IllegalStateException("Cannot send a local track on a receiveOnly peer connection");
+        }
+        return getLocalTrack(trackId);
     }
 
     // Must be called in the executor.
@@ -573,7 +617,7 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
                                     SerializeUtils.parseTransceiverOptions(options.getMap("init")));
                         } else if (options.hasKey("trackId")) {
                             String trackId = options.getString("trackId");
-                            MediaStreamTrack track = getLocalTrack(trackId);
+                            MediaStreamTrack track = getLocalTrackToSend(pco, trackId);
                             transceiver = pco.addTransceiver(
                                     track, SerializeUtils.parseTransceiverOptions(options.getMap("init")));
 
@@ -612,7 +656,7 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
                             return null;
                         }
 
-                        MediaStreamTrack track = getLocalTrack(trackId);
+                        MediaStreamTrack track = getLocalTrackToSend(pco, trackId);
                         if (track == null) {
                             Log.w(TAG, "peerConnectionAddTrack() couldn't find track " + trackId);
                             return null;
@@ -745,7 +789,7 @@ public class WebRTCModule extends ReactContextBaseJavaModule {
                     return;
                 }
 
-                MediaStreamTrack track = getLocalTrack(trackId);
+                MediaStreamTrack track = getLocalTrackToSend(pco, trackId);
                 sender.setTrack(track, false);
                 promise.resolve(true);
             } catch (Exception e) {

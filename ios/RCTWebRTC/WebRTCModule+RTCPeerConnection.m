@@ -6,6 +6,8 @@
 #import <React/RCTLog.h>
 #import <React/RCTUtils.h>
 
+#import <WebRTC/RTCAudioSession.h>
+#import <WebRTC/RTCAudioSessionConfiguration.h>
 #import <WebRTC/RTCCertificate.h>
 #import <WebRTC/RTCConfiguration.h>
 #import <WebRTC/RTCIceCandidate.h>
@@ -17,6 +19,7 @@
 #import <WebRTC/RTCSessionDescription.h>
 #import <WebRTC/RTCStatisticsReport.h>
 
+#import "RCTConvert+WebRTC.h"
 #import "SerializeUtils.h"
 #import "WebRTCModule+RTCDataChannel.h"
 #import "WebRTCModule+RTCPeerConnection.h"
@@ -57,6 +60,14 @@
     objc_setAssociatedObject(self, @selector(remoteTracks), remoteTracks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+- (BOOL)receiveOnly {
+    return [objc_getAssociatedObject(self, _cmd) boolValue];
+}
+
+- (void)setReceiveOnly:(BOOL)receiveOnly {
+    objc_setAssociatedObject(self, @selector(receiveOnly), @(receiveOnly), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 - (id)webRTCModule {
     return objc_getAssociatedObject(self, _cmd);
 }
@@ -68,6 +79,10 @@
 @end
 
 static NSMutableDictionary<NSString *, RTCCertificate *> *gCertificates = nil;
+
+// The WebRTC audio session configuration replaced while only receiveOnly peer connections are open;
+// nil otherwise. Accessed only on the worker queue.
+static RTCAudioSessionConfiguration *gCallAudioConfiguration = nil;
 
 @implementation WebRTCModule (RTCPeerConnection)
 
@@ -91,9 +106,11 @@ int _transceiverNextId = 0;
  * in the same way (synchronous) since the peer connection needs to exist before.
  */
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(peerConnectionInit
-                                       : (RTCConfiguration *)configuration objectID
+                                       : (NSDictionary *)configurationJson objectID
                                        : (nonnull NSNumber *)objectID) {
     __block BOOL ret = YES;
+    RTCConfiguration *configuration = [RCTConvert RTCConfiguration:configurationJson];
+    id receiveOnly = configurationJson[@"receiveOnly"];
 
     dispatch_sync(self.workerQueue, ^{
         RTCMediaConstraints *constraints = [[RTCMediaConstraints alloc] initWithMandatoryConstraints:nil
@@ -112,8 +129,10 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(peerConnectionInit
         peerConnection.remoteTracks = [NSMutableDictionary new];
         peerConnection.videoTrackAdapters = [NSMutableDictionary new];
         peerConnection.webRTCModule = self;
+        peerConnection.receiveOnly = [receiveOnly isKindOfClass:[NSNumber class]] && [receiveOnly boolValue];
 
         self.peerConnections[objectID] = peerConnection;
+        [self updateAudioSessionForReceiveOnly];
     });
 
     return @(ret);
@@ -363,6 +382,44 @@ RCT_EXPORT_METHOD(peerConnectionDispose : (nonnull NSNumber *)objectID) {
     [dataChannels removeAllObjects];
 
     [self.peerConnections removeObjectForKey:objectID];
+    [self updateAudioSessionForReceiveOnly];
+}
+
+// While every open peer connection is receiveOnly (e.g. livestream viewers), WebRTC uses a playback
+// audio session, so received audio plays as media instead of as a call. The previous configuration
+// comes back as soon as another peer connection opens or the last one closes. Must be called on the
+// worker queue.
+- (void)updateAudioSessionForReceiveOnly {
+    BOOL receiveOnly = self.peerConnections.count > 0;
+    for (RTCPeerConnection *peerConnection in self.peerConnections.allValues) {
+        receiveOnly = receiveOnly && peerConnection.receiveOnly;
+    }
+    if (receiveOnly == (gCallAudioConfiguration != nil)) {
+        return;
+    }
+
+    RTCAudioSessionConfiguration *configuration;
+    if (receiveOnly) {
+        gCallAudioConfiguration = [RTCAudioSessionConfiguration webRTCConfiguration];
+        configuration = [[RTCAudioSessionConfiguration alloc] init];
+        configuration.category = AVAudioSessionCategoryPlayback;
+        configuration.categoryOptions = 0;
+        configuration.mode = AVAudioSessionModeDefault;
+    } else {
+        configuration = gCallAudioConfiguration;
+        gCallAudioConfiguration = nil;
+    }
+    [RTCAudioSessionConfiguration setWebRTCConfiguration:configuration];
+
+    // WebRTC applies its configuration only when audio first starts, not after an interruption (e.g. an
+    // incoming CallKit call), so apply it now. This sets category and mode without activating the session.
+    RTCAudioSession *session = [RTCAudioSession sharedInstance];
+    [session lockForConfiguration];
+    NSError *error = nil;
+    if (![session setConfiguration:configuration error:&error]) {
+        RCTLogWarn(@"Failed to update the audio session for receiveOnly peer connections: %@", error);
+    }
+    [session unlockForConfiguration];
 }
 
 RCT_EXPORT_METHOD(peerConnectionGetStats
