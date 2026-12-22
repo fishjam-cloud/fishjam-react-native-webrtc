@@ -15,6 +15,8 @@
 #import "WebRTCModule.h"
 #import "WebRTCModuleOptions.h"
 
+extern void FJInstallWebSocketCloseReason(void);
+
 @implementation WebRTCModule
 
 + (BOOL)requiresMainQueueSetup {
@@ -56,6 +58,7 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
+        FJInstallWebSocketCloseReason();
         WebRTCModuleOptions *options = [WebRTCModuleOptions sharedInstance];
         id<RTCAudioDevice> audioDevice = options.audioDevice;
         id<RTCVideoDecoderFactory> decoderFactory = options.videoDecoderFactory;
